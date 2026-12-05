@@ -18,8 +18,8 @@ unresolved problems, test results and next actions."
 | Predictive congestion / scenario-parallel optimization (Phase 6, 13, 14) | Not started |
 | Video intelligence (Phase 7) | Not started |
 | Digital twin / calibration (Phase 8) | Not started |
-| Backend API / WebSocket integration (Phase 9) | Not started (pybind11 module built and importable; no FastAPI app yet) |
-| Frontend (Phase 10) | Not started |
+| Backend API / WebSocket integration (Phase 9) | Vertical slice done: FastAPI app driving the real native engine over REST + WebSocket |
+| Frontend (Phase 10) | Vertical slice done: one page (Live Crowd Simulation) rendering the live stream; other 7 pages from the spec not started |
 | Counterfactual analysis (Phase 11) | Not started |
 | Benchmarking (Phase 12) | Core CPU/OpenMP/CUDA benchmark harness done; results below |
 | Reporting (Phase 13) | Not started |
@@ -125,16 +125,64 @@ sensitivity at that specific density in the fixed 60×40m venue, but this needs 
 profiling pass (Nsight Compute) before being stated as fact, so it is logged here as an
 open question rather than explained away.
 
+## Vertical slice: backend + frontend (added this entry)
+
+Per explicit direction ("vertical slice first"), the native engine is now wired into a
+real, running backend and frontend rather than being left as a tested library only.
+
+**Backend** (`backend/`): FastAPI app (`main.py`) binding `127.0.0.1` only, CORS scoped to
+the Vite dev origin. `core/simulation_runtime.py` wraps the pybind11 `Engine` in a
+`SimulationSession` (a `threading.Lock`-guarded session holding one live native engine
+instance) managed by a `SessionManager`. `core/venues.py` defines three fixed venues
+(concert hall, shopping mall, university building) as real `Venue` geometry, not stubs.
+`api/simulation.py` exposes `POST /sessions` (create + spawn agents on a chosen engine),
+`POST /sessions/{id}/control` (start/pause/reset), `POST /sessions/{id}/engine` (hot-swap
+Sequential/OpenMP/CUDA on a live session), `POST /sessions/{id}/exit` (block/unblock a
+named exit), `POST /sessions/{id}/hazard` and `/hazard/clear` (inject/clear a fire
+hazard), `DELETE /sessions/{id}`, and `WebSocket /sessions/{id}/stream` which steps the
+real engine at a fixed 20Hz and pushes the actual agent SoA arrays (position, velocity,
+evacuated flags), real per-step timing (`last_step_ms` from the engine, not computed in
+Python), and real evacuated/remaining/max-density figures every tick. `api/system.py`
+exposes `/health` and `/hardware` (reports actual `torch.cuda.is_available()` /
+device name / reachable engines, not a hardcoded capability list).
+
+**Verification performed**: `uvicorn` started and the following were confirmed live
+against the real engine via `curl` and a scratch WebSocket client script (not assumed
+from reading the code): session creation on CUDA with real spawned-agent geometry;
+WebSocket frames showing agent positions actually changing step over step; engine
+hot-swap from CUDA to OpenMP mid-session continuing to produce moving, physically
+consistent positions; exit blocking taking effect (blocked exit stops being a feasible
+assignment); hazard injection/clearing; pause/reset/delete. This confirms the backend is
+driving the real native engine end-to-end, not returning canned data.
+
+**Frontend** (`frontend/`): Vite + React + TypeScript (strict) + Tailwind + PixiJS 8.
+`src/pages/LiveSimulation.tsx` is the one built page: venue/agent-count/engine picker,
+then live PixiJS canvas (`src/visualizations/CrowdCanvas.tsx`) driven by
+`useSimulationSocket.ts` (a plain WebSocket hook, no mock data path), start/pause/reset,
+live engine switcher, fire-hazard button, per-exit block checkboxes, and a metrics panel
+reading the real fields off each snapshot (step, sim time, step time, evacuated,
+remaining, max density). `src/pages/OperationsOverview.tsx` reads `/api/hardware` live
+and is explicit on-page that this is a vertical slice, not the finished system.
+`tsc --noEmit` and `npm run build` both pass cleanly; the dev server was confirmed via
+`curl` to serve the correct `index.html` and module graph on `127.0.0.1:5173`.
+
+**Known verification gap, stated plainly rather than glossed over**: no browser
+automation tool is available in this environment (checked; the one browser-pane tool
+this environment exposes explicitly cannot open `localhost` servers started by the
+assistant itself). So while the network/data path (backend → WebSocket → frontend
+fetch/parse) is verified end-to-end, the actual PixiJS canvas rendering — pixels on
+screen, click-through of Start/Pause/exit-block/fire-hazard buttons — has **not** been
+visually confirmed in a real browser by the assistant. This should be checked by a human
+opening `http://127.0.0.1:5173` before this slice is considered fully done, per this
+project's own rule against claiming UI success without having tested the UI.
+
 ## Immediate next actions
 
-1. Wire the pybind11 module into a FastAPI backend (Phase 9) with a WebSocket agent-state
-   stream, so there is an actual running vertical slice (backend driving the CUDA engine,
-   visualized somewhere) rather than just a tested library.
-2. Minimal frontend page (Live Crowd Simulation) rendering that stream — this is the
-   first end-to-end slice called for in section 33.
-3. Capacity-aware / congestion-aware / hazard-aware exit assignment (strategies B–F) and
+1. Human visual confirmation of the Live Crowd Simulation page in a real browser (see
+   verification gap above) — the one item the assistant could not itself verify.
+2. Capacity-aware / congestion-aware / hazard-aware exit assignment (strategies B–F) and
    the multi-objective risk scorer (section 14) — currently only nearest-exit exists.
-4. Video intelligence pipeline (Phase 7) is unstarted; until it exists, Mode B (real
+3. Video intelligence pipeline (Phase 7) is unstarted; until it exists, Mode B (real
    incident video analysis) and everything downstream of it (calibration, reconstruction,
    counterfactual analysis) does not exist either. This is the single largest remaining
    body of work and should be scoped honestly with the user before claiming any of it done.
