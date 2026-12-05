@@ -1,0 +1,10 @@
+# Pinned for Python 3.13 on Windows. Install with:
+#   .venv\Scripts\pip install -r backend/requirements.txt
+fastapi==0.165.2
+uvicorn[standard]==0.34.0
+pydantic==2.11.4
+sqlalchemy==2.0.38
+websockets==14.2
+python-multipart==0.0.20
+numpy==2.2.3
+opencv-python==5.1.0.95

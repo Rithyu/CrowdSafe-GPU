@@ -1,0 +1,3 @@
+add_executable(crowdsafe_benchmark benchmark_main.cpp)
+target_link_libraries(crowdsafe_benchmark PRIVATE cs_cpu cs_openmp cs_cuda)
+set_target_properties(crowdsafe_benchmark PROPERTIES CUDA_SEPARABLE_COMPILATION ON)

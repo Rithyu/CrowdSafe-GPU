@@ -1,0 +1,35 @@
+# Python
+.venv/
+__pycache__/
+*.pyc
+backend/core/_native/*.pyd
+backend/core/_native/*.so
+backend/storage/*.db
+backend/uploads/
+
+# Native build
+native_engine/build/
+native_engine/out/
+*.obj
+*.exp
+*.lib
+*.exe
+*.ilk
+*.pdb
+
+# Frontend
+frontend/node_modules/
+frontend/dist/
+
+# Datasets / large media (tracked via docs/datasets.md instructions, not committed)
+datasets/*
+!datasets/.gitkeep
+models/*.pt
+models/*.onnx
+models/*.weights
+
+# Misc
+*.log
+.DS_Store
+reports/*.pdf
+.vscode/
