@@ -77,6 +77,7 @@ void OpenMPEngine::step(const SimConfig& cfg) {
     const float* velY = agents_.vel_y.data();
     const float* radius = agents_.radius.data();
     const float* desiredSpeed = agents_.desired_speed.data();
+    const uint8_t* evacuatedArr = agents_.evacuated.data();
     const Wall* walls = venue_.walls.data();
     const Obstacle* obstacles = venue_.obstacles.data();
     const Hazard* hazards = venue_.hazards.data();
@@ -114,7 +115,7 @@ void OpenMPEngine::step(const SimConfig& cfg) {
         int ncount = grid_.queryNeighbors(posX[i], posY[i], neighborBuf, MAX_NEIGHBORS);
 
         ForceResult f = computeSocialForce(
-            i, posX, posY, velX, velY, radius, desiredSpeed, gx, gy, hasGoal,
+            i, posX, posY, velX, velY, radius, desiredSpeed, evacuatedArr, gx, gy, hasGoal,
             neighborBuf, ncount, walls, wallCount, obstacles, obstacleCount,
             hazards, hazardCount, cfg.dt, cfg.relaxation_time,
             cfg.agent_repulsion_strength, cfg.agent_repulsion_range,
@@ -180,8 +181,15 @@ void OpenMPEngine::step(const SimConfig& cfg) {
 }
 
 void OpenMPEngine::computeMetrics(const SimConfig& cfg) {
+    // See the matching comment in sequential_engine.cpp: evacuated agents must not
+    // keep inflating density from wherever they froze (typically right at the exit).
+    std::vector<float> activeX, activeY;
+    activeX.reserve(agents_.count); activeY.reserve(agents_.count);
+    for (int i = 0; i < agents_.count; ++i) {
+        if (!agents_.evacuated[i]) { activeX.push_back(agents_.pos_x[i]); activeY.push_back(agents_.pos_y[i]); }
+    }
     SpatialGrid densityGrid;
-    densityGrid.build(agents_.pos_x.data(), agents_.pos_y.data(), agents_.count,
+    densityGrid.build(activeX.data(), activeY.data(), (int)activeX.size(),
                        venue_.width, venue_.height, GRID_CELL_SIZE);
     int maxCount = 0;
     long sum = 0;

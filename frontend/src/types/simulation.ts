@@ -36,6 +36,7 @@ export interface StateSnapshot {
   max_density: number;
   mean_density: number;
   running: boolean;
+  exit_evacuated_counts: number[];
   agents: AgentArrays;
 }
 

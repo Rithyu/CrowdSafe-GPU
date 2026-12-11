@@ -97,7 +97,7 @@ void SequentialEngine::step(const SimConfig& cfg) {
         ForceResult f = computeSocialForce(
             i, agents_.pos_x.data(), agents_.pos_y.data(),
             agents_.vel_x.data(), agents_.vel_y.data(), agents_.radius.data(),
-            agents_.desired_speed.data(), gx, gy, hasGoal,
+            agents_.desired_speed.data(), agents_.evacuated.data(), gx, gy, hasGoal,
             neighborBuf, ncount,
             venue_.walls.data(), (int)venue_.walls.size(),
             venue_.obstacles.data(), (int)venue_.obstacles.size(),
@@ -171,8 +171,16 @@ void SequentialEngine::step(const SimConfig& cfg) {
 }
 
 void SequentialEngine::computeMetrics(const SimConfig& cfg) {
+    // Density counts only agents still in the venue — an evacuated agent has left
+    // and must not keep inflating the crowd-density reading from wherever it froze
+    // (typically right at the exit it just passed through).
+    std::vector<float> activeX, activeY;
+    activeX.reserve(agents_.count); activeY.reserve(agents_.count);
+    for (int i = 0; i < agents_.count; ++i) {
+        if (!agents_.evacuated[i]) { activeX.push_back(agents_.pos_x[i]); activeY.push_back(agents_.pos_y[i]); }
+    }
     SpatialGrid densityGrid;
-    densityGrid.build(agents_.pos_x.data(), agents_.pos_y.data(), agents_.count,
+    densityGrid.build(activeX.data(), activeY.data(), (int)activeX.size(),
                        venue_.width, venue_.height, GRID_CELL_SIZE);
     int maxCount = 0;
     long sum = 0;

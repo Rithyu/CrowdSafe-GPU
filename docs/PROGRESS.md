@@ -16,10 +16,10 @@ unresolved problems, test results and next actions."
 | Native CUDA engine (Phase 4) | Done, tested |
 | Pathfinding / capacity-aware routing (Phase 5) | Not started (only nearest-exit baseline exists) |
 | Predictive congestion / scenario-parallel optimization (Phase 6, 13, 14) | Not started |
-| Video intelligence (Phase 7) | Not started |
-| Digital twin / calibration (Phase 8) | Not started |
+| Video intelligence (Phase 7) | Vertical slice done: real YOLOv8n person detection on uploaded footage (+ a Hough-circle path for the synthetic stand-in); mapping detections to venue world coordinates is direct proportional scaling, not real camera calibration |
+| Digital twin / calibration (Phase 8) | Not started (see calibration_note limitation below) |
 | Backend API / WebSocket integration (Phase 9) | Vertical slice done: FastAPI app driving the real native engine over REST + WebSocket |
-| Frontend (Phase 10) | Vertical slice done: one page (Live Crowd Simulation) rendering the live stream; other 7 pages from the spec not started |
+| Frontend (Phase 10) | Vertical slice done: two pages (Live Crowd Simulation, Video-Driven Evacuation Scenario) rendering live streams; other 6 pages from the spec not started |
 | Counterfactual analysis (Phase 11) | Not started |
 | Benchmarking (Phase 12) | Core CPU/OpenMP/CUDA benchmark harness done; results below |
 | Reporting (Phase 13) | Not started |
@@ -176,13 +176,157 @@ visually confirmed in a real browser by the assistant. This should be checked by
 opening `http://127.0.0.1:5173` before this slice is considered fully done, per this
 project's own rule against claiming UI success without having tested the UI.
 
+## Video-driven evacuation scenario (added this entry)
+
+Per explicit direction — stop generating a random synthetic case and instead let the
+user supply their own crowd video, and recommend the exit configuration that actually
+clears it fastest/safest — a first real slice of Phase 7 (video intelligence) was built,
+along with a new optimization layer and native-engine changes it exposed a need for.
+
+**Native engine (`native_engine/`)**: `common/engine_base.h`'s `loadAgentState()` existed
+already (used only by CPU/CUDA parity tests) but had no Python binding. Added
+`bindings/bindings.cpp`: `Engine.load_agent_state()`, and `make_agent_state_from_positions(xs, ys, venue, seed)`
+— builds a fully-populated, exit-pre-assigned `AgentSoA` from observed (x, y) world
+positions (same per-agent desired-speed/reaction-delay seeding `spawnAgents()` uses) so
+a video-observed crowd can seed the engine instead of only `spawnAgents()`'s uniform-
+random placement. Verified directly against the pybind11 module (not just that it
+compiles): loaded 3 custom positions into a Sequential engine, stepped it, confirmed
+positions evolved and metrics updated.
+
+**Bug found and fixed (the significant one): evacuated agents never left the physics
+simulation.** `SequentialEngine::step()`/`OpenMPEngine::step()`/CUDA's
+`forceIntegrationKernel` all mark an agent evacuated once it is within
+`radius + 0.15m` of its exit gate's door segment, freeze it in place, and skip it in
+their own per-agent update loop — but the **spatial grid build and
+`computeSocialForce`'s agent-agent repulsion loop still included every evacuated agent
+as a solid, permanently-repelling neighbor**, because neither the grid build
+(`common/spatial_grid.h`, `cuda/kernels/grid_kernels.cu`) nor the repulsion loop checked
+the `evacuated` flag. A frozen evacuated agent, having just been marked evacuated
+*because* it was standing in the doorway, then permanently blocked that exact doorway
+from the inside for everyone still approaching it — identically in all three backends,
+since they share `force_model.h` verbatim. This had never been caught because no
+existing test (`native_engine/tests/test_main.cpp`) ever runs an engine long enough,
+with agents already dense near a door, to check that `remaining_count` reaches zero —
+only aggregate parity and short-horizon physics were checked. It was found by this
+feature specifically because seeding from a real/video-observed crowd produces exactly
+that density-near-a-door initial condition, unlike `spawnAgents()`'s whole-room-uniform
+placement. Reproduced minimally (10 agents in front of one exit: only 4/10 ever
+evacuated, frozen for 400+ steps) before touching any code, confirmed it was not a
+`SimConfig` tuning issue (tried lower wall/agent repulsion strength and range — no
+effect, consistent with a structural exclusion bug rather than a force-balance one),
+then fixed at the root: `computeSocialForce()` (shared by CPU/OpenMP/CUDA) now takes an
+`evacuated` array and skips any neighbor that has it set; `cpu/sequential_engine.cpp`'s
+and `openmp/openmp_engine.cpp`'s `computeMetrics()` now build their density grid from
+only non-evacuated positions too, so density readings stop being inflated by evacuated
+agents' frozen (often doorway) positions. **Known residual asymmetry**: CUDA's density
+reduction (`cuda/kernels/density_kernels.cu`) still counts evacuated agents, since fixing
+that would mean changing the on-device grid-build/exclusive-scan kernels
+(`grid_kernels.cu`) rather than just the force computation, which was judged a
+disproportionate risk for a metrics-only discrepancy once the actual deadlock (the
+correctness bug) was fixed via the lower-risk `computeSocialForce` change alone. Verified
+by: rebuilding, re-running the full `native_tests.exe` suite (all 9 checks still pass),
+re-running the minimal 10-agent repro on both Sequential (10/10 evacuate, previously
+4/10) and Cuda (10/10) engines directly, and re-running the full video pipeline (below),
+where every one of 15 exit combinations in a 51-person shopping-mall scenario now
+reaches `remaining: 0` with sensible, differentiated clearance times (30.6s all-exits-open
+up to 73.1s single-exit) instead of every combination plateauing at a handful evacuated.
+
+**Video analysis (`backend/video_analysis/`)**: `detector.py` — `detect_people_yolo()`
+runs a real pretrained YOLOv8n model (ultralytics; weights download once from GitHub on
+first use, verified live: a real 6.2MB download was observed in the server log) over
+sampled frames, class-filtered to "person", with an automatic fallback to
+`detect_people_motion()` (OpenCV `BackgroundSubtractorMOG2`, frozen after a warm-up
+window, then connected-component blobs area-ratio-split against a mode-estimated
+single-person unit size) if the model can't load. A **third** mode,
+`detect_synthetic_markers()` (Hough-circle detection), is used only for the synthetic
+stand-in video, because neither YOLO (trained on real humans, not drawn circles) nor the
+generic motion-blob heuristic (tried first; measured 2-3x over/undercounting on tightly
+clustered markers — the area-ratio assumption breaks down when markers partially overlap
+without fully merging) gave an accurate count on it; Hough circles vote per-circle in
+parameter space instead of relying on connected-component separation, measured at
+36-39/40 true markers across sampled frames of the actual test clip. Which mode ran is
+always reported back (`detection_mode`), never silently substituted.
+`crowd_state.py` maps detections onto venue world coordinates by direct proportional
+scaling (documented plainly as `calibration_note` in every response, since real
+camera-to-floorplan calibration is Phase 8 and does not exist) and nudges any point that
+lands inside an obstacle's clearance radius back out.
+`synthetic.py` generates a short clip of moving circles (70% clustered, pre-evacuation-
+crowding-style, kept off the outer walls so it doesn't manufacture the no-pathfinding
+wall-stranding case described in Known limitations below) for exercising the pipeline
+without a real venue clip; since OpenCV's local build has no H.264 *encoder* (only a
+decoder — `openh264` isn't installed), it additionally writes a `.gif` from the same
+frames purely so the frontend has something guaranteed to render in a browser, separate
+from the `.mp4` used for detection. A real uploaded video is never transcoded — the
+browser plays the user's own original file directly.
+
+**Optimization (`backend/optimization/exit_search.py`)**: given a venue and observed
+crowd positions, runs the real native engine to completion (or a 144 simulated-second
+cap) once per non-empty subset of open exits (capped at 31 combinations), using OpenMP
+specifically regardless of the requested live-replay engine — at these crowd sizes
+(tens to low hundreds) CUDA's fixed per-step launch overhead makes it the *slower*
+engine (see the benchmark table above), and the search runs the engine to completion up
+to 15-31 times, not interactively. Ranks results: fully cleared beats not cleared, then
+fewer agents left stuck, then faster clearance, then lower peak density — this ordering
+is what makes a partial-clear result still meaningful (not just "it failed") if a
+real/denser video ever does produce one.
+
+**Backend API (`backend/api/video.py`)**: `POST /api/video/synthetic` (generate +
+analyze, no upload needed) and `POST /api/video/upload` (multipart) both run
+detect → map → search → create a *live* `SimulationSession` (via
+`core/simulation_runtime.py`'s new `initial_positions` support and `set_exit_mask()`)
+seeded with the same observed crowd and the recommended exit configuration pre-applied,
+so the existing `/control` and `/stream` WebSocket endpoints work unchanged for replay.
+Static files served from `backend/storage/videos/` at `/media/videos/`.
+
+**Frontend (`frontend/src/pages/VideoScenario.tsx`)**: venue/engine picker, a toggle
+between "generate synthetic demo video" and "upload my own video", a results view
+showing the detection mode/notes, the source preview (GIF or video depending on
+`preview_url`), a ranked table of every exit configuration with the recommended one
+starred, and a live replay of the recommended plan reusing the existing
+`CrowdCanvas`/`useSimulationSocket`/`controlSession` building blocks unchanged.
+`tsc --noEmit` and `npm run build` both pass.
+
+**Verification performed**: native rebuild + full `ctest` pass (above); direct Python
+smoke test of the new bindings; full HTTP round-trips against a live `uvicorn` process
+for `/api/video/synthetic` (concert_hall default params, and shopping_mall/60-people) —
+confirmed real detected counts (44, 51/59 — not literally 60, since both the generator's
+moving markers and Hough detection are imperfect, reported honestly rather than
+hardcoded), confirmed every exit combination now clears, confirmed ranking order is
+sensible; and `/api/video/upload` with a real file upload — confirmed a genuine YOLOv8n
+weights download and inference pass in the server log, and confirmed it correctly
+returns a 422 ("no people detected") rather than fabricating agents when run against
+the synthetic clip's drawn circles, which a person detector correctly does not recognize
+as people. `npx tsc --noEmit` and `npm run build` pass for the frontend.
+
+**Known limitations, stated plainly**:
+1. No real camera calibration (Phase 8) — position mapping is proportional scaling,
+   accurate only for a roughly top-down camera. Reported in every response as
+   `calibration_note`.
+2. The motion-blob fallback's person *count* is a density-ratio estimate, not instance
+   segmentation — approximate by construction for footage without a usable YOLO model.
+3. The engine still has no real pathfinding (Phase 5) — only straight-line
+   nearest-exit targeting. A crowd positioned with no direct line of sight to any open
+   exit gap (e.g. hard against a wall segment far from that wall's one gap) will still
+   show genuine, correctly-reported non-clearance. `synthetic.py`'s cluster placement
+   was tuned to avoid manufacturing this case for the demo, but real video showing an
+   actually wall-trapped crowd would surface it, correctly.
+4. CUDA's density metric still includes evacuated agents (see the bug writeup above) —
+   a known, minor, metrics-only residual asymmetry versus the now-fixed CPU/OpenMP.
+5. **Not visually confirmed by the assistant in a real browser** — no browser automation
+   tool was available in this environment (checked again for this entry). The
+   network/data path end-to-end (HTTP → React state → `CrowdCanvas`/WebSocket) is
+   verified; actual pixels on screen are not. Same standing gap as the Live Crowd
+   Simulation page above — a human should open `http://127.0.0.1:5173/video` before
+   this is considered fully done.
+
 ## Immediate next actions
 
-1. Human visual confirmation of the Live Crowd Simulation page in a real browser (see
-   verification gap above) — the one item the assistant could not itself verify.
+1. Human visual confirmation of both frontend pages in a real browser (see verification
+   gaps above) — the one category of thing the assistant cannot itself verify here.
 2. Capacity-aware / congestion-aware / hazard-aware exit assignment (strategies B–F) and
    the multi-objective risk scorer (section 14) — currently only nearest-exit exists.
-3. Video intelligence pipeline (Phase 7) is unstarted; until it exists, Mode B (real
-   incident video analysis) and everything downstream of it (calibration, reconstruction,
-   counterfactual analysis) does not exist either. This is the single largest remaining
-   body of work and should be scoped honestly with the user before claiming any of it done.
+3. Real camera calibration (Phase 8) so video-derived positions reflect an actual
+   camera's perspective instead of a flat proportional scaling assumption.
+4. Pathfinding/routing (Phase 5) — would also let the engine correctly route a crowd
+   around walls to a non-line-of-sight exit instead of only being able to report that
+   it can't (see Known limitations #3 above).

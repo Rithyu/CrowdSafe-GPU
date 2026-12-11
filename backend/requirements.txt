@@ -8,3 +8,13 @@ websockets==14.2
 python-multipart==0.0.20
 numpy==2.2.3
 opencv-python==5.1.0.95
+
+# Video intelligence (Phase 7): person detection for the video-driven evacuation
+# scenario. Installed from the CPU wheel index since detection here runs as a one-shot
+# batch job on an uploaded clip, not a realtime path — GPU is not needed for it (the
+# native engine's own CUDA path is unrelated to this and unaffected).
+# Install with: .venv\Scripts\pip install torch torchvision --index-url https://download.pytorch.org/whl/cpu
+# then:          .venv\Scripts\pip install -r backend/requirements.txt
+torch==2.15.0+cpu
+torchvision==0.29.2+cpu
+ultralytics==8.4.228

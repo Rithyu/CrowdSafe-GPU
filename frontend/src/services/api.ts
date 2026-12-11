@@ -1,4 +1,5 @@
 import type { CreateSessionResponse, EngineName, HardwareInfo } from "../types/simulation";
+import type { AnalyzeVideoResponse } from "../types/video";
 
 const API_BASE = "http://127.0.0.1:8000";
 export const WS_BASE = "ws://127.0.0.1:8000";
@@ -58,4 +59,39 @@ export async function clearHazards(sessionId: string) {
 
 export async function deleteSession(sessionId: string) {
   await fetch(`${API_BASE}/api/simulation/sessions/${sessionId}`, { method: "DELETE" });
+}
+
+export async function analyzeSyntheticVideo(
+  venueId: string,
+  numPeople: number,
+  engine: EngineName,
+  seed = 7
+): Promise<AnalyzeVideoResponse> {
+  const res = await fetch(`${API_BASE}/api/video/synthetic`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ venue_id: venueId, num_people: numPeople, engine, seed }),
+  });
+  if (!res.ok) throw new Error(`/api/video/synthetic failed: ${res.status} ${await res.text()}`);
+  return res.json();
+}
+
+export async function analyzeUploadedVideo(
+  file: File,
+  venueId: string,
+  engine: EngineName,
+  seed = 42
+): Promise<AnalyzeVideoResponse> {
+  const form = new FormData();
+  form.append("file", file);
+  form.append("venue_id", venueId);
+  form.append("engine", engine);
+  form.append("seed", String(seed));
+  const res = await fetch(`${API_BASE}/api/video/upload`, { method: "POST", body: form });
+  if (!res.ok) throw new Error(`/api/video/upload failed: ${res.status} ${await res.text()}`);
+  return res.json();
+}
+
+export function mediaUrl(path: string): string {
+  return `${API_BASE}${path}`;
 }

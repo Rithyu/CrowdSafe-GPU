@@ -6,6 +6,12 @@ backend/core/_native/*.pyd
 backend/core/_native/*.so
 backend/storage/*.db
 backend/uploads/
+# Uploaded/generated videos from the video-driven scenario feature, and the YOLO
+# weights ultralytics downloads on first use (both are run-time artifacts, not source).
+backend/storage/videos/*
+!backend/storage/videos/.gitkeep
+backend/*.pt
+*.pt
 
 # Native build
 native_engine/build/

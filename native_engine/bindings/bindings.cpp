@@ -3,6 +3,8 @@
 #include <pybind11/numpy.h>
 #include "../common/types.h"
 #include "../common/engine_base.h"
+#include "../common/exit_assignment.h"
+#include "../common/geometry.h"
 #include "../cpu/sequential_engine.h"
 #include "../openmp/openmp_engine.h"
 #include "../cuda/cuda_engine.h"
@@ -31,6 +33,30 @@ py::array_t<uint8_t> toArrayU8(const std::vector<uint8_t>& v) {
     return arr;
 }
 
+// Builds a fully-populated AgentSoA from observed (x, y) positions — the bridge used
+// by the video-reconstruction pipeline (backend/video_analysis) to seed the engine
+// from a detected crowd instead of spawnAgents()'s uniform-random placement, and by
+// the exit-optimization search (backend/optimization) to re-run the same observed
+// crowd under different candidate exit configurations. Per-agent desired_speed/
+// reaction_delay get the same seeded variability spawnAgents() uses so the physics
+// stays consistent, just with caller-supplied positions instead of random ones.
+AgentSoA makeAgentStateFromPositions(const std::vector<float>& xs, const std::vector<float>& ys,
+                                      const Venue& v, uint64_t seed) {
+    AgentSoA a;
+    int n = (int)xs.size();
+    a.resize(n);
+    uint32_t state = (uint32_t)(seed ? seed : 1);
+    for (int i = 0; i < n; ++i) {
+        a.pos_x[i] = xs[i];
+        a.pos_y[i] = ys[i];
+        a.desired_speed[i] = clampf(1.34f + (randUnit(state) - 0.5f) * 0.6f, 0.6f, 2.2f);
+        a.reaction_delay[i] = randUnit(state) * 1.0f;
+        a.rng_state[i] = state + (uint32_t)i * 2654435761u;
+    }
+    assignNearestExit(a, v);
+    return a;
+}
+
 } // namespace
 
 // Generic wrapper so Python sees one "Engine" interface regardless of which
@@ -47,6 +73,7 @@ struct PyEngine {
     }
     void setVenue(const Venue& v) { impl->setVenue(v); }
     void spawnAgents(int n, uint64_t seed) { impl->spawnAgents(n, seed); }
+    void loadAgentState(const AgentSoA& initial) { impl->loadAgentState(initial); }
     void step(const SimConfig& cfg) { impl->step(cfg); }
     StepMetrics lastMetrics() const { return impl->lastMetrics(); }
     std::string name() const { return impl->name(); }
@@ -127,6 +154,19 @@ PYBIND11_MODULE(crowdsafe_native, m) {
         .def_readwrite("exits", &Venue::exits)
         .def_readwrite("hazards", &Venue::hazards);
 
+    py::class_<AgentSoA>(m, "AgentSoA")
+        .def(py::init<>())
+        .def_readonly("count", &AgentSoA::count)
+        .def_property_readonly("pos_x", [](const AgentSoA& a) { return toArray(a.pos_x); })
+        .def_property_readonly("pos_y", [](const AgentSoA& a) { return toArray(a.pos_y); });
+
+    m.def("make_agent_state_from_positions",
+          [](std::vector<float> xs, std::vector<float> ys, const Venue& v, uint64_t seed) {
+              return makeAgentStateFromPositions(xs, ys, v, seed);
+          },
+          "Builds a seeded AgentSoA from observed (x, y) world-coordinate positions, "
+          "with exits pre-assigned, ready to pass to Engine.load_agent_state().");
+
     py::class_<SimConfig>(m, "SimConfig")
         .def(py::init<>())
         .def_readwrite("dt", &SimConfig::dt)
@@ -151,6 +191,7 @@ PYBIND11_MODULE(crowdsafe_native, m) {
         .def(py::init<EngineKind>())
         .def("set_venue", &PyEngine::setVenue)
         .def("spawn_agents", &PyEngine::spawnAgents)
+        .def("load_agent_state", &PyEngine::loadAgentState)
         .def("step", &PyEngine::step)
         .def("agents", &PyEngine::agentsAsArrays)
         .def("last_metrics", &PyEngine::lastMetrics)

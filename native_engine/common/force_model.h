@@ -27,6 +27,7 @@ CS_HD ForceResult computeSocialForce(
     const float* vel_x, const float* vel_y,
     const float* radius,
     const float* desired_speed,
+    const uint8_t* evacuated,
     float goal_x, float goal_y, bool has_goal,
     const int* neighbor_idx, int neighbor_count,
     const Wall* walls, int wall_count,
@@ -57,9 +58,16 @@ CS_HD ForceResult computeSocialForce(
     }
 
     // 2. Agent-agent repulsion (exponential decay with combined radii), neighbors only.
+    // An evacuated agent has left the venue and must not act as a solid body here:
+    // without this check it stays frozen exactly where it last stood — typically
+    // right in the exit gap it just passed through, since that is where the
+    // evacuation check below triggers — and repels everyone still approaching that
+    // same door forever, permanently clogging the one exit everyone needs. This is
+    // what caused exit-search results to plateau with most of the crowd stuck a few
+    // meters from a door that was never actually blocked by anything real.
     for (int n = 0; n < neighbor_count; ++n) {
         int j = neighbor_idx[n];
-        if (j == i) continue;
+        if (j == i || (evacuated && evacuated[j])) continue;
         float dx = px - pos_x[j], dy = py - pos_y[j];
         float dist = std::sqrt(dx * dx + dy * dy);
         float overlap = ri + radius[j] - dist;

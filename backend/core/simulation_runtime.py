@@ -46,7 +46,15 @@ def _venue_to_dict(v: cn.Venue) -> dict:
 
 
 class SimulationSession:
-    def __init__(self, session_id: str, venue_id: str, agent_count: int, engine: str, seed: int = 42):
+    def __init__(
+        self,
+        session_id: str,
+        venue_id: str,
+        agent_count: int,
+        engine: str,
+        seed: int = 42,
+        initial_positions: Optional[tuple[list[float], list[float]]] = None,
+    ):
         if engine not in ENGINE_KIND_MAP:
             raise ValueError(f"Unknown engine: {engine}")
         if engine == "cuda" and not cn.cuda_available():
@@ -54,7 +62,12 @@ class SimulationSession:
 
         self.id = session_id
         self.venue_id = venue_id
-        self.agent_count = agent_count
+        # initial_positions, when given (video-seeded sessions), is the source of truth
+        # for how many agents exist and where they start — agent_count is derived from
+        # it rather than independently specified, so reset()/engine-switch always
+        # reproduce the same observed crowd instead of a fresh random spawn.
+        self._initial_positions = initial_positions
+        self.agent_count = len(initial_positions[0]) if initial_positions else agent_count
         self.seed = seed
         self.engine_name = engine
         self.running = False
@@ -65,7 +78,15 @@ class SimulationSession:
         self._venue = venues.get_venue(venue_id)
         self._engine = cn.Engine(ENGINE_KIND_MAP[engine])
         self._engine.set_venue(self._venue)
-        self._engine.spawn_agents(agent_count, seed)
+        self._spawn(self._engine)
+
+    def _spawn(self, engine: "cn.Engine") -> None:
+        if self._initial_positions is not None:
+            xs, ys = self._initial_positions
+            state = cn.make_agent_state_from_positions(xs, ys, self._venue, self.seed)
+            engine.load_agent_state(state)
+        else:
+            engine.spawn_agents(self.agent_count, self.seed)
 
     def venue_dict(self) -> dict:
         return _venue_to_dict(self._venue)
@@ -78,7 +99,7 @@ class SimulationSession:
         with self.lock:
             new_engine = cn.Engine(ENGINE_KIND_MAP[engine])
             new_engine.set_venue(self._venue)
-            new_engine.spawn_agents(self.agent_count, self.seed)
+            self._spawn(new_engine)
             self._engine = new_engine
             self.engine_name = engine
             self.step_count = 0
@@ -86,9 +107,19 @@ class SimulationSession:
     def reset(self) -> None:
         with self.lock:
             self._engine.set_venue(self._venue)
-            self._engine.spawn_agents(self.agent_count, self.seed)
+            self._spawn(self._engine)
             self.step_count = 0
             self.running = False
+
+    def set_exit_mask(self, open_indices: set[int]) -> None:
+        """Blocks every exit not in open_indices, opens every one that is. Used to
+        apply a recommended exit configuration (from optimization/exit_search.py) onto
+        a freshly created session so its live replay matches whichever combination the
+        search found best, rather than every exit defaulting open."""
+        with self.lock:
+            for i, ex in enumerate(self._venue.exits):
+                ex.blocked = i not in open_indices
+            self._engine.set_venue(self._venue)
 
     def set_exit_blocked(self, exit_index: int, blocked: bool) -> None:
         with self.lock:
@@ -116,6 +147,16 @@ class SimulationSession:
         with self.lock:
             agents = self._engine.agents()
             metrics = self._engine.last_metrics()
+            assigned = agents["assigned_exit"]
+            evacuated = agents["evacuated"].astype(bool)
+            # Per-exit evacuated counts, computed here (not on the frontend) since the
+            # full per-agent assigned_exit array would otherwise need to ride along on
+            # every websocket frame just for this. Lets the UI show "how many left
+            # through which door" live, not just the aggregate evacuated/remaining
+            # totals the engine already reported.
+            exit_evacuated_counts = [
+                int(((assigned == i) & evacuated).sum()) for i in range(len(self._venue.exits))
+            ]
             return {
                 "type": "state",
                 "step": self.step_count,
@@ -127,6 +168,7 @@ class SimulationSession:
                 "max_density": metrics.max_cell_density,
                 "mean_density": metrics.mean_cell_density,
                 "running": self.running,
+                "exit_evacuated_counts": exit_evacuated_counts,
                 "agents": {
                     "count": int(agents["count"]),
                     "pos_x": agents["pos_x"].tolist(),
@@ -142,9 +184,16 @@ class SessionManager:
         self._sessions: Dict[str, SimulationSession] = {}
         self._lock = threading.Lock()
 
-    def create(self, venue_id: str, agent_count: int, engine: str, seed: int = 42) -> SimulationSession:
+    def create(
+        self,
+        venue_id: str,
+        agent_count: int,
+        engine: str,
+        seed: int = 42,
+        initial_positions: Optional[tuple[list[float], list[float]]] = None,
+    ) -> SimulationSession:
         session_id = uuid.uuid4().hex[:12]
-        session = SimulationSession(session_id, venue_id, agent_count, engine, seed)
+        session = SimulationSession(session_id, venue_id, agent_count, engine, seed, initial_positions)
         with self._lock:
             self._sessions[session_id] = session
         return session

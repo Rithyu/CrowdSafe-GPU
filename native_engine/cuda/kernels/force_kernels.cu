@@ -44,7 +44,7 @@ __global__ void forceIntegrationKernel(
                                     neighborBuf, GPU_MAX_NEIGHBORS);
 
     ForceResult f = computeSocialForce(
-        i, posX, posY, velX, velY, radius, desiredSpeed, gx, gy, hasGoal,
+        i, posX, posY, velX, velY, radius, desiredSpeed, evacuated, gx, gy, hasGoal,
         neighborBuf, ncount, walls, wallCount, obstacles, obstacleCount,
         hazards, hazardCount, cfg.dt, cfg.relaxation_time,
         cfg.agent_repulsion_strength, cfg.agent_repulsion_range,

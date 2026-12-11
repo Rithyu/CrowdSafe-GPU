@@ -1,10 +1,12 @@
 import { NavLink, Route, Routes } from "react-router-dom";
 import { OperationsOverview } from "./pages/OperationsOverview";
 import { LiveSimulation } from "./pages/LiveSimulation";
+import { VideoScenario } from "./pages/VideoScenario";
 
 const navItems = [
   { to: "/", label: "Operations Overview" },
   { to: "/simulation", label: "Live Crowd Simulation" },
+  { to: "/video", label: "Video Evacuation Scenario" },
 ];
 
 export default function App() {
@@ -36,6 +38,7 @@ export default function App() {
         <Routes>
           <Route path="/" element={<OperationsOverview />} />
           <Route path="/simulation" element={<LiveSimulation />} />
+          <Route path="/video" element={<VideoScenario />} />
         </Routes>
       </main>
     </div>
